@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>仙台散歩 | Sendai Map</title>
+<style>
+body{margin:0;color:#143149;background:#f3f6fa;font:16px system-ui}
+main{margin:auto;max-width:1100px;padding:16px}
+small{letter-spacing:.18em;color:#08766c;font-weight:bold}
+h1{font-size:24px;margin:6px 0 16px}
+button,input{font:inherit;padding:10px;border:1px solid #ccd7df;border-radius:10px;margin:3px}
+button{background:white;color:#143149;cursor:pointer}
+button[aria-pressed=true],form button{background:#105e59;color:white}
+#map{height:64vh;border-radius:16px;overflow:hidden}
+.pin{border:3px solid white;border-radius:50%;padding:8px;color:white;font-weight:bold;box-shadow:0 2px 8px #1236}
+</style>
+<main>
+<small>SENDAI / CITY WALK</small>
+<h1>仙台散歩</h1>
+<form id="login">
+<input id="key" type="password" autocomplete="off" placeholder="Google Maps Demo Key" required>
+<button>地図を開く</button>
+<p>キーは今回の地図の読み込みにのみ使用します。</p>
+</form>
+<nav hidden><button id="route">01　散歩ルート</button><button id="here">02　現在位置を取得</button></nav>
+<p id="info" role="status"></p>
+<div id="map" hidden></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const info = $('info');
+window.gm_authFailure = () => info.textContent='認証失敗。再読み込みしてキーを確認してください。';
+$('login').onsubmit = e => {
+  e.preventDefault();
+  const script = document.createElement('script');
+  script.src='https://maps.googleapis.com/maps/api/js?libraries=marker,geometry&callback=initMap&key='+encodeURIComponent($('key').value.trim());
+  $('key').value='';
+  $('login').hidden=true;
+  info.textContent='地図を読み込んでいます…';
+  script.onerror=()=>info.textContent='通信に失敗しました。再読み込みしてください。';
+  document.head.append(script);
+};
+function initMap(){
+  $('map').hidden=false;
+  document.querySelector('nav').hidden=false;
+  const g=google.maps;
+  const map=new g.Map($('map'),{mapId:'DEMO_MAP_ID',center:{lat:38.264,lng:140.875},zoom:15,streetViewControl:false,mapTypeControl:false});
+  let items=[], version=0;
+  function reset(id){
+    version++;
+    for(const item of items) item.setMap ? item.setMap(null) : item.map=null;
+    items=[];
+    for(const button of document.querySelectorAll('nav button'))
+      button.setAttribute('aria-pressed',button.id===id);
+  }
+  function pin(position,label,color){
+    const dot=document.createElement('div');
+    dot.className='pin';
+    dot.style.background=color;
+    dot.textContent=label;
+    const marker=new g.marker.AdvancedMarkerElement({map,position,title:label});
+    marker.append(dot);
+    items.push(marker);
+  }
+  // 課題1　仙台駅西口から定禅寺通方面への想定経路
+  $('route').onclick=()=>{
+    reset('route');
+    const path=[[38.2603,140.881],[38.2614,140.8805],[38.2617,140.8788],
+      [38.2622,140.8764],[38.2628,140.8734],[38.2632,140.8715],
+      [38.265,140.8721],[38.2676,140.873],[38.268,140.8706]]
+      .map(([lat,lng])=>({lat,lng}));
+    items.push(new g.Polyline({map,path,strokeColor:'#087e77',strokeWeight:6}));
+    pin(path[0],'S','#087e77');
+    pin(path.at(-1),'G','#c84631');
+    const bounds=new g.LatLngBounds();
+    path.forEach(p=>bounds.extend(p));
+    map.fitBounds(bounds,65);
+    const m=g.geometry.spherical.computeLength(path);
+    info.textContent='仙台駅西口 → 定禅寺通方面　｜　想定ルート 約'+(m/1000).toFixed(2)+' km';
+  };
+  // 課題2　測位結果と精度を表示
+  $('here').onclick=()=>{
+    reset('here');
+    const request=version;
+    info.textContent='位置情報の利用を許可してください。測位中…';
+    if(!navigator.geolocation){info.textContent='位置情報を利用できません。HTTPSで開いてください。';return;}
+    navigator.geolocation.getCurrentPosition(({coords})=>{
+      if(request!==version)return;
+      const center={lat:coords.latitude,lng:coords.longitude};
+      const circle=new g.Circle({map,center,radius:coords.accuracy,strokeColor:'#2469df',strokeWeight:2,fillColor:'#2469df',fillOpacity:0.15});
+      items.push(circle);
+      map.fitBounds(circle.getBounds(),55);
+      pin(center,'現在地','#2469df');
+      info.textContent='測位精度 約'+Math.round(coords.accuracy)+' m　｜　青い円は精度の目安です';
+    },err=>{
+      if(request===version)info.textContent=err.code===1?'位置情報の許可を確認してください。':'測位できませんでした。再度取得してください。';
+    },{enableHighAccuracy:true,timeout:15000});
+  };
+  $('route').click();
+}
+</script>
+</html>
