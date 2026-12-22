@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>仙台の経路検索とボロノイ図</title>
+<style>
+body{margin:20px auto;padding:0 16px;max-width:1000px;color:#183549;
+ font:16px/1.6 system-ui;background:#f4f7fa}
+nav{border-bottom:1px solid #cad6dd;padding-bottom:12px}
+button,select,input{font:inherit;padding:7px 12px;margin:3px 0;
+ border:1px solid #b3c5cf;border-radius:6px;background:white;color:inherit}
+button{cursor:pointer}button[aria-pressed=true],form button{
+ background:#125e5b;color:white}button:disabled{opacity:.55}
+h1{font-size:23px;margin:14px 0 6px}p{margin:8px 0}
+#map{height:58vh;border-radius:10px}
+.pin{padding:3px 9px;border-radius:20px;color:white;
+ border:2px solid white;font-weight:bold;box-shadow:0 1px 4px #3336}
+canvas{width:min(100%,480px);height:auto;touch-action:none;cursor:crosshair}
+.flex{display:flex;flex-wrap:wrap;gap:20px;align-items:center}
+aside{background:white;border-radius:10px;padding:16px;flex:1;min-width:230px}
+</style>
+<nav>
+<button id="r" aria-pressed="true">経路検索</button>
+<button id="v" aria-pressed="false">ボロノイ図</button>
+</nav>
+<section id="routes">
+<h1>宮城大学から仙台駅へ</h1>
+<p>経由地　定禅寺通（せんだいメディアテーク前）</p>
+<form id="login">
+<input id="key" type="password" required autocomplete="off" placeholder="Demo Key">
+<button>地図を開く</button>
+</form>
+<div id="controls" hidden>
+<select id="mode"><option value="DRIVING">自動車</option>
+<option value="WALKING">徒歩</option></select>
+<button id="via">経由あり</button> <button id="direct">経由なし</button>
+</div>
+<p id="out" role="status"></p><div id="map" hidden></div>
+</section>
+<section id="diagram" hidden>
+<h1>最も近い店舗はどこか（1目盛り＝1 km）</h1>
+<p>店舗をドラッグして移動。空いている場所を押すと、そこを調べる地点 P に設定します。</p>
+<div class="flex">
+<canvas id="plot" width="500" height="500"></canvas>
+<aside><strong>地点 P からの直線距離（km）</strong>
+<p id="dist"></p><p id="near"></p><button id="reset">初期配置に戻す</button></aside>
+</div></section>
+<script>
+const $=id=>document.getElementById(id);
+function tab(route){
+  $('routes').hidden=!route; $('diagram').hidden=route;
+  $('r').setAttribute('aria-pressed',route);
+  $('v').setAttribute('aria-pressed',!route);
+}
+$('r').onclick=()=>tab(true); $('v').onclick=()=>tab(false);
+// 起点、経由地、終点
+const points=[
+  {lat:38.3494026,lng:140.8387236},
+  {lat:38.26517751,lng:140.8662566},
+  {lat:38.2601316,lng:140.8802488}
+];
+const out=$('out');
+window.gm_authFailure=()=>out.textContent='認証失敗。再読み込みしてキーを確認してください。';
+$('login').onsubmit=e=>{
+  e.preventDefault();
+  const s=document.createElement('script');
+  s.src='https://maps.googleapis.com/maps/api/js?v=weekly&callback=initMap&key='+
+    encodeURIComponent($('key').value.trim());
+  $('key').value=''; $('login').hidden=true;
+  out.textContent='地図を読み込んでいます…';
+  s.onerror=()=>out.textContent='読み込み失敗。通信を確認し再読み込みしてください。';
+  document.head.append(s);
+};
+async function initMap(){
+  try{
+    const g=google.maps;
+    const {AdvancedMarkerElement}=await g.importLibrary('marker');
+    const {Route}=await g.importLibrary('routes');
+    $('map').hidden=false;
+    const map=new g.Map($('map'),{mapId:'DEMO_MAP_ID',center:points[1],zoom:12});
+    const pins=points.map((position,i)=>{
+      const pin=new AdvancedMarkerElement({map,position});
+      const tag=document.createElement('div');
+      tag.className='pin';
+      tag.textContent=['宮城大学','定禅寺通','仙台駅'][i];
+      tag.style.background=['#126860','#a64712','#214aad'][i];
+      pin.append(tag); return pin;
+    });
+    let lines=[];
+    async function search(via){
+      const mode=$('mode').value;
+      const buttons=[$('via'),$('direct'),$('mode')];
+      buttons.forEach(b=>b.disabled=true);
+      $('via').setAttribute('aria-pressed',via);
+      $('direct').setAttribute('aria-pressed',!via);
+      pins[1].map=via?map:null;
+      lines.forEach(l=>l.setMap(null));
+      out.textContent='経路を検索しています…';
+      try{
+        const {routes}=await Route.computeRoutes({
+          origin:points[0],destination:points[2],travelMode:mode,
+          intermediates:via?[{location:points[1]}]:[],
+          fields:['path','distanceMeters','durationMillis']
+        });
+        const route=routes?.[0];
+        if(!route){out.textContent='経路が見つかりません。';return;}
+        lines=route.createPolylines();
+        lines.forEach(l=>l.setMap(map));
+        const bounds=new g.LatLngBounds();
+        route.path.forEach(p=>bounds.extend(p));
+        points.forEach((p,i)=>{if(via||i!==1)bounds.extend(p)});
+        map.fitBounds(bounds,55);
+        const km=(route.distanceMeters/1000).toFixed(2);
+        const min=Math.round(route.durationMillis/60000);
+        out.textContent=(via?'定禅寺通経由':'経由なし')+'　'+km+' km　約'+min+'分';
+      }catch(e){out.textContent='検索失敗。キーと通信を確認してください。';}
+      finally{buttons.forEach(b=>b.disabled=false)}
+    }
+    $('controls').hidden=false;
+    $('via').onclick=()=>search(true);
+    $('direct').onclick=()=>search(false);
+    $('mode').onchange=()=>search(!!pins[1].map);
+    search(true);
+  }catch(e){out.textContent='地図を初期化できません。再読み込みしてください。'}
+}
+// ボロノイ図。1目盛りを1 kmとする。
+const canvas=$('plot'),ctx=canvas.getContext('2d');
+const colors=[0xc6e8df,0xf9d9bd,0xcddcf8];
+const names=['A','B','C','P'];
+let sites,drag=-1;
+function distances(x,y){
+  return sites.slice(0,3).map(([a,b])=>Math.hypot(x-a,y-b));
+}
+function draw(){
+  const img=ctx.createImageData(500,500);
+  // 画素の中心と各店舗との距離の二乗を比較
+  for(let j=0;j<500;j++)for(let i=0;i<500;i++){
+    const x=(i+0.5)/50,y=10-(j+0.5)/50;
+    let best=Infinity,k=0;
+    for(let n=0;n<3;n++){
+      const [a,b]=sites[n],d=(x-a)**2+(y-b)**2;
+      if(d<best){best=d;k=n}
+    }
+    const rgb=colors[k],m=4*(500*j+i);
+    img.data[m]=rgb>>16;img.data[m+1]=(rgb>>8)&255;
+    img.data[m+2]=rgb&255;img.data[m+3]=255;
+  }
+  ctx.putImageData(img,0,0);
+  ctx.strokeStyle='#18354924';
+  for(let i=0;i<=500;i+=50){
+    ctx.beginPath();ctx.moveTo(i,0);ctx.lineTo(i,500);
+    ctx.moveTo(0,i);ctx.lineTo(500,i);ctx.stroke();
+  }
+  ctx.fillStyle='#405668';ctx.font='12px system-ui';
+  ctx.textAlign='left';ctx.textBaseline='alphabetic';
+  ctx.fillText('0',4,494);ctx.fillText('10',480,494);ctx.fillText('10',4,14);
+  ctx.font='bold 16px system-ui';ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  sites.forEach(([a,b],i)=>{
+    ctx.fillStyle=i===3?'#fff':'#183549';
+    ctx.beginPath();ctx.arc(a*50,500-b*50,15,0,2*Math.PI);ctx.fill();
+    ctx.fillStyle=i===3?'#183549':'#fff';
+    ctx.fillText(names[i],a*50,500-b*50);
+  });
+  const d=distances(...sites[3]),min=Math.min(...d);
+  $('dist').innerText=d.map((v,i)=>names[i]+' ('+sites[i].join(', ')+')　'+
+    v.toFixed(2)+' km').join('\n');
+  const nearest=names.slice(0,3).filter((_,i)=>Math.abs(d[i]-min)<1e-8);
+  $('near').textContent='P ('+sites[3].join(', ')+') の最寄り　'+nearest.join('・');
+}
+function move(e){
+  const box=canvas.getBoundingClientRect();
+  const round=x=>Math.max(0.4,Math.min(9.6,Math.round(x*10)/10));
+  const x=round(10*(e.clientX-box.left)/box.width);
+  const y=round(10*(box.bottom-e.clientY)/box.height);
+  if(e.type==='pointerdown'){
+    canvas.setPointerCapture(e.pointerId);
+    const d=distances(x,y),min=Math.min(...d);
+    drag=min<0.35?d.indexOf(min):3;
+  }
+  if(drag>=0){
+    const overlap=sites.some(([a,b],i)=>i!==drag&&Math.hypot(a-x,b-y)<0.65);
+    if(!overlap){sites[drag]=[x,y];draw()}
+  }
+}
+canvas.onpointerdown=canvas.onpointermove=move;
+canvas.onlostpointercapture=()=>drag=-1;
+$('reset').onclick=()=>{sites=[[2,2],[8,2],[5,8],[3,4]];draw()};
+$('reset').click();
+</script>
+</html>
